@@ -1,0 +1,66 @@
+.mehra-logs-wrap .mehra-logs-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 16px 0;
+    align-items: center;
+}
+
+.mehra-logs-wrap .mehra-logs-actions {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 12px;
+}
+
+.mehra-logs-wrap .mehra-logs-count {
+    color: #646970;
+}
+
+.mehra-log-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.mehra-log-info {
+    background: #e5f5fa;
+    color: #0073aa;
+}
+
+.mehra-log-success {
+    background: #edfaef;
+    color: #00a32a;
+}
+
+.mehra-log-warning {
+    background: #fcf9e8;
+    color: #996800;
+}
+
+.mehra-log-error {
+    background: #fcf0f1;
+    color: #d63638;
+}
+
+.mehra-log-context {
+    max-width: 500px;
+    max-height: 300px;
+    overflow: auto;
+    background: #f6f7f7;
+    padding: 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    direction: ltr;
+    text-align: left;
+    white-space: pre-wrap;
+    word-break: break-all;
+}
+
+.mehra-logs-table details summary {
+    cursor: pointer;
+    color: #2271b1;
+}
