@@ -3,10 +3,10 @@ defined('ABSPATH') || exit('No direct script access allowed');
 
 /**
  * Plugin Name: درگاه پرداخت مهرا کارت ووکامرس
- * Version: 1.0.0
+ * Version: 1.0.1
  * Plugin URI: https://mehracard.ir/
  * Description: امکان پرداخت با کارت های مهرا کارت در سیستم فروشگاه ساز ووکامرس
- * Author: گروه فناری مهرا کارت
+ * Author: Mojtaba Fallah
  * Author URI: https://mehracard.ir/
  * Text Domain: wc-mehra-card-gateway
  * Domain Path: /languages
@@ -14,6 +14,12 @@ defined('ABSPATH') || exit('No direct script access allowed');
  * Requires PHP: 7.4
  * License: GPLv3
  */
+
+require_once __DIR__ . '/includes/class-mehra-logger.php';
+require_once __DIR__ . '/includes/class-mehra-logs-admin.php';
+
+register_activation_hook(__FILE__, ['Mehra_Gateway_Logger', 'create_table']);
+
 class Mehra_Card_Gateway
 {
 
@@ -27,7 +33,23 @@ class Mehra_Card_Gateway
         $this->get_plugin_data();
 
         add_filter('woocommerce_payment_gateways', array($this, 'register_selected_gateways'));
+        add_action('admin_init', array($this, 'maybe_create_logs_table'));
+
+        if (is_admin()) {
+            new Mehra_Gateway_Logs_Admin();
+        }
+
         // add_action('woocommerce_blocks_loaded', array($this, 'register_order_approval_payment_method_type'));
+    }
+
+    public function maybe_create_logs_table(): void
+    {
+        global $wpdb;
+
+        $table_name = $wpdb->prefix . 'mehra_gateway_logs';
+        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table_name)) !== $table_name) {
+            Mehra_Gateway_Logger::create_table();
+        }
     }
 
     public function get_plugin_data()
@@ -177,7 +199,12 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                     return apply_filters('woocommerce_gateway_icon', $icon, $this->id);
                 }
 
-                public function api($url, $data = false)
+                private function logger(): Mehra_Gateway_Logger
+                {
+                    return Mehra_Gateway_Logger::instance();
+                }
+
+                public function api($url, $data = false, ?int $order_id = null)
                 {
                     $args = array(
                         'headers' => array(
@@ -191,20 +218,61 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                         $args['body'] = json_encode($data);
                     }
 
+                    $this->logger()->info('api_request', 'ارسال درخواست به API درگاه', $order_id, [
+                        'url' => $url,
+                        'request' => $data ?: null,
+                    ]);
+
                     $response = wp_remote_post($url, $args);
 
                     if (is_wp_error($response)) {
+                        $this->logger()->error('api_error', 'خطا در ارتباط با API: ' . $response->get_error_message(), $order_id, [
+                            'url' => $url,
+                            'error_code' => $response->get_error_code(),
+                        ]);
                         return false;
                     }
 
+                    $status_code = wp_remote_retrieve_response_code($response);
                     $body = wp_remote_retrieve_body($response);
-                    return !empty($body) ? json_decode($body) : false;
+                    $decoded = false;
+
+                    if (!empty($body)) {
+                        $decoded = json_decode($body);
+                        if (JSON_ERROR_NONE !== json_last_error()) {
+                            $this->logger()->warning('api_response', 'پاسخ API قابل parse به JSON نیست', $order_id, [
+                                'url' => $url,
+                                'status_code' => $status_code,
+                                'raw_body' => $body,
+                                'json_error' => json_last_error_msg(),
+                            ]);
+                        }
+                    }
+
+                    $context = [
+                        'url' => $url,
+                        'status_code' => $status_code,
+                        'response' => $decoded ?: $body,
+                    ];
+
+                    if ($status_code >= 400) {
+                        $this->logger()->error('api_response', 'پاسخ خطا از API دریافت شد (HTTP ' . $status_code . ')', $order_id, $context);
+                    } else {
+                        $this->logger()->info('api_response', 'پاسخ API دریافت شد', $order_id, $context);
+                    }
+
+                    return $decoded;
                 }
 
                 public function process_payment($order_id)
                 {
                     // Get Order
                     $order = wc_get_order($order_id);
+
+                    $this->logger()->info('payment_start', 'شروع فرآیند پرداخت', $order_id, [
+                        'amount' => $this->get_amount($order),
+                        'currency' => $order->get_currency(),
+                    ]);
 
                     // Get Gateway RefId
                     $refId = $this->get_ref_id_from_mehra($order);
@@ -218,6 +286,10 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                         // Setup Error Text
                         $errorText = (!empty($refId['message']) ? $refId['message'] : 'خطا در اتصال به درگاه پرداخت رخ داده است');
 
+                        $this->logger()->error('payment_failed', 'خطا در دریافت authority از درگاه: ' . $errorText, $order_id, [
+                            'response' => $refId,
+                        ]);
+
                         // Add Notice
                         wc_add_notice($errorText, 'error');
 
@@ -228,6 +300,11 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                             'reload' => false
                         ];
                     }
+
+                    $this->logger()->success('payment_redirect', 'authority دریافت شد، هدایت به درگاه', $order_id, [
+                        'authority' => $refId['authority'],
+                        'redirect' => $refId['redirect'],
+                    ]);
 
                     // Save Session
                     WC()->session->set('mehra_ref_id', $refId['authority']);
@@ -261,11 +338,14 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                         'OrderId' => (string)$order->get_id()
                     ));
 
-                    $result = $this->api('https://ipg.mehracard.ir/api/payment/request', $data);
-                    // {"data":{"code":100,"message":"Success","authority":"Aeacf1b1063134a34a25802cba8fMzIzMQ","feeType":"Merchant","fee":20000},"errors":null}
-                    // {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"One or more validation errors occurred.","status":400,"errors":{"MerchantId":["کد مرچنت نامعتبر است."]},"traceId":"00-f16e25faf6e9c0515112c7daefbdfad5-f0f2261c8c8f3c7a-00"}
+                    $order_id = $order->get_id();
+                    $result = $this->api('https://ipg.mehracard.ir/api/payment/request', $data, $order_id);
 
                     if (isset($result->data->code) and $result->data->code == "100" and isset($result->data->authority)) {
+
+                        $this->logger()->success('payment_request', 'درخواست پرداخت با موفقیت ثبت شد', $order_id, [
+                            'authority' => $result->data->authority,
+                        ]);
 
                         return [
                             'status' => true,
@@ -275,7 +355,9 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                     }
 
                     $finalErrorMessage = '';
-                    if (isset($result->status) && $result->status === 400) {
+                    if (false === $result) {
+                        $finalErrorMessage = 'پاسخی از درگاه دریافت نشد';
+                    } elseif (isset($result->status) && $result->status === 400) {
                         if (isset($result->errors) && is_object($result->errors)) {
                             $errorMessages = [];
                             foreach ($result->errors as $errors) {
@@ -283,7 +365,13 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                             }
                             $finalErrorMessage = implode(', ', $errorMessages);
                         }
+                    } elseif (isset($result->data->message)) {
+                        $finalErrorMessage = $result->data->message;
                     }
+
+                    $this->logger()->error('payment_request', 'درخواست پرداخت ناموفق: ' . ($finalErrorMessage ?: 'خطای نامشخص'), $order_id, [
+                        'response' => $result,
+                    ]);
 
                     return [
                         'status' => false,
@@ -295,9 +383,18 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                 {
                     $action = $_GET['action'] ?? '';
                     $order_id = isset($_GET['order_id']) ? intval($_GET['order_id']) : 0;
+
+                    $this->logger()->info('callback_received', 'بازگشت کاربر از درگاه پرداخت', $order_id ?: null, [
+                        'action' => $action,
+                        'get_params' => $this->sanitize_get_params($_GET),
+                    ]);
+
                     $order = wc_get_order($order_id);
 
                     if (!$order) {
+                        $this->logger()->error('order_not_found', 'سفارش یافت نشد', $order_id ?: null, [
+                            'get_params' => $this->sanitize_get_params($_GET),
+                        ]);
                         wp_die('سفارش یافت نشد');
                     }
 
@@ -312,6 +409,17 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                     }
                 }
 
+                private function sanitize_get_params(array $params): array
+                {
+                    $safe = [];
+                    foreach ($params as $key => $value) {
+                        $safe[sanitize_key($key)] = is_array($value)
+                            ? array_map('sanitize_text_field', wp_unslash($value))
+                            : sanitize_text_field(wp_unslash($value));
+                    }
+                    return $safe;
+                }
+
                 public function redirect_to_gateway($order)
                 {
                     // Don't Need
@@ -319,29 +427,43 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
 
                 public function verify_payment($order)
                 {
+                    $order_id = $order->get_id();
+
                     // Check Completed
                     if (isset($_GET['MerchantId']) and !empty($_GET['MerchantId'])
                         and isset($_GET['Authority']) and !empty($_GET['Authority'])
                         and isset($_GET['RefId']) and !empty($_GET['RefId'])
                     ) {
 
+                        $ref_id = (int) trim($_GET['RefId']);
+                        $authority = trim(sanitize_text_field(wp_unslash($_GET['Authority'])));
+
                         $data = apply_filters('wpp_wc_' . $this->id . '_gateway_verify_payment', array(
                             'MerchantId' => $this->merchant_id,
-                            'Authority' => trim($_GET['Authority']),
-                            'RefId' => (int)trim($_GET['RefId'])
+                            'Authority' => $authority,
+                            'RefId' => $ref_id
                         ));
 
-                        $result = $this->api('https://ipg.mehracard.ir/api/Verify/request', $data);
-                        # {"code":-2,"message":"","errors":["کد پرداخت (authority) وارد شده معتبر نیست."]}
-                        # {"code":200,"message":"موفق","errors":[]}
+                        $this->logger()->info('verify_request', 'ارسال درخواست تایید پرداخت', $order_id, [
+                            'Authority' => $authority,
+                            'RefId' => $ref_id,
+                        ]);
+
+                        $result = $this->api('https://ipg.mehracard.ir/api/Verify/request', $data, $order_id);
 
                         if (isset($result->code) and $result->code == "200") {
 
+                            $this->logger()->success('payment_success', 'پرداخت با موفقیت تایید شد. کد پیگیری: ' . $ref_id, $order_id, [
+                                'RefId' => $ref_id,
+                                'Authority' => $authority,
+                                'response' => $result,
+                            ]);
+
                             // Set Payment Completed
-                            $order->payment_complete((int)trim($_GET['RefId']));
+                            $order->payment_complete($ref_id);
 
                             // Add Order Note
-                            $order->add_order_note(sprintf('پرداخت با موفقیت انجام شد. کد پیگیری: %s', (int)trim($_GET['RefId'])));
+                            $order->add_order_note(sprintf('پرداخت با موفقیت انجام شد. کد پیگیری: %s', $ref_id));
 
                             // Remove cart.
                             WC()->cart->empty_cart();
@@ -353,6 +475,23 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                             wp_redirect($this->get_return_url($order));
                             exit;
                         }
+
+                        $verify_error = '';
+                        if (isset($result->errors) && is_array($result->errors)) {
+                            $verify_error = implode(', ', $result->errors);
+                        } elseif (isset($result->message) && !empty($result->message)) {
+                            $verify_error = $result->message;
+                        }
+
+                        $this->logger()->error('payment_failed', 'تایید پرداخت ناموفق: ' . ($verify_error ?: 'کد پاسخ ' . ($result->code ?? 'نامشخص')), $order_id, [
+                            'RefId' => $ref_id,
+                            'Authority' => $authority,
+                            'response' => $result,
+                        ]);
+                    } else {
+                        $this->logger()->warning('payment_failed', 'پارامترهای بازگشت از درگاه ناقص است', $order_id, [
+                            'get_params' => $this->sanitize_get_params($_GET),
+                        ]);
                     }
 
                     $this->set_failed_payment($order);
@@ -387,6 +526,10 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
 
                 public function set_failed_payment($order)
                 {
+                    $this->logger()->error('payment_failed', 'هدایت کاربر به صفحه پرداخت به دلیل ناموفق بودن تراکنش', $order->get_id(), [
+                        'message_shown' => $this->failed_massage,
+                    ]);
+
                     wc_add_notice($this->failed_massage, 'error');
                     do_action('wpp_wc_' . $this->id . '_gateway_failed_payment', $order);
                     wp_redirect(wc_get_checkout_url());
