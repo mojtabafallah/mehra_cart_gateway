@@ -34,11 +34,7 @@ class Mehra_Card_Gateway
 
         add_filter('woocommerce_payment_gateways', array($this, 'register_selected_gateways'));
         add_action('admin_init', array($this, 'maybe_create_logs_table'));
-
-        if (is_admin()) {
-            new Mehra_Gateway_Logs_Admin();
-        }
-
+        add_action('admin_init', array($this, 'init_logs_admin'));
         // add_action('woocommerce_blocks_loaded', array($this, 'register_order_approval_payment_method_type'));
     }
 
@@ -49,6 +45,13 @@ class Mehra_Card_Gateway
         $table_name = $wpdb->prefix . 'mehra_gateway_logs';
         if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table_name)) !== $table_name) {
             Mehra_Gateway_Logger::create_table();
+        }
+    }
+
+    public function init_logs_admin(): void
+    {
+        if (is_admin()) {
+            new Mehra_Gateway_Logs_Admin();
         }
     }
 
@@ -235,31 +238,13 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
 
                     $status_code = wp_remote_retrieve_response_code($response);
                     $body = wp_remote_retrieve_body($response);
-                    $decoded = false;
+                    $decoded = !empty($body) ? json_decode($body) : false;
 
-                    if (!empty($body)) {
-                        $decoded = json_decode($body);
-                        if (JSON_ERROR_NONE !== json_last_error()) {
-                            $this->logger()->warning('api_response', 'پاسخ API قابل parse به JSON نیست', $order_id, [
-                                'url' => $url,
-                                'status_code' => $status_code,
-                                'raw_body' => $body,
-                                'json_error' => json_last_error_msg(),
-                            ]);
-                        }
-                    }
-
-                    $context = [
+                    $this->logger()->info('api_response', 'پاسخ API دریافت شد', $order_id, [
                         'url' => $url,
                         'status_code' => $status_code,
                         'response' => $decoded ?: $body,
-                    ];
-
-                    if ($status_code >= 400) {
-                        $this->logger()->error('api_response', 'پاسخ خطا از API دریافت شد (HTTP ' . $status_code . ')', $order_id, $context);
-                    } else {
-                        $this->logger()->info('api_response', 'پاسخ API دریافت شد', $order_id, $context);
-                    }
+                    ]);
 
                     return $decoded;
                 }
