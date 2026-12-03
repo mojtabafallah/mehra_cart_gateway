@@ -3,7 +3,7 @@ defined('ABSPATH') || exit('No direct script access allowed');
 
 /**
  * Plugin Name: درگاه پرداخت مهرا کارت ووکامرس
- * Version: 1.0.1
+ * Version: 1.0.2
  * Plugin URI: https://mehracard.ir/
  * Description: امکان پرداخت با کارت های مهرا کارت در سیستم فروشگاه ساز ووکامرس
  * Author: Mojtaba Fallah
@@ -167,6 +167,12 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                                 'label' => 'آیا می خواهید این درگاه در ووکامرس فعال باشد؟',
                                 'default' => 'no'
                             ),
+                            'send_basket' => array(
+                                'title' => 'ارسال اطلاعات سبد خرید',
+                                'type' => 'checkbox',
+                                'label' => 'اطلاعات اقلام سفارش همراه درخواست پرداخت به مهرا ارسال شود',
+                                'default' => 'no'
+                            ),
                             'merchant_id' => array(
                                 'title' => 'کد مرچنت درگاه',
                                 'type' => 'text',
@@ -302,9 +308,29 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                     ];
                 }
 
+                private function build_basket($order): array
+                {
+                    $items = [];
+                    foreach ($order->get_items('line_item') as $item) {
+                        $items[] = [
+                            'ProductId' => $item->get_product_id(),
+                            'VariationId' => $item->get_variation_id(),
+                            'Name' => $item->get_name(),
+                            'Quantity' => $item->get_quantity(),
+                            'LineTotal' => $item->get_total(),
+                            'LineTax' => $item->get_total_tax(),
+                        ];
+                    }
+
+                    return [
+                        'Currency' => $order->get_currency(),
+                        'Items' => $items,
+                    ];
+                }
+
                 public function get_ref_id_from_mehra($order)
                 {
-                    $data = apply_filters('wpp_wc_' . $this->id . '_gateway_request_payment', array(
+                    $data = array(
                         'MerchantId' => $this->merchant_id,
                         'Amount' => $this->get_amount($order),
                         'Description' => 'خرید شماره سفارش ' . $order->get_id(),
@@ -321,7 +347,13 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                             'email' => ''
                         ],
                         'OrderId' => (string)$order->get_id()
-                    ));
+                    );
+
+                    if ($this->get_option('send_basket', 'no') === 'yes') {
+                        $data['Basket'] = $this->build_basket($order);
+                    }
+
+                    $data = apply_filters('wpp_wc_' . $this->id . '_gateway_request_payment', $data);
 
                     $order_id = $order->get_id();
                     $result = $this->api('https://ipg.mehracard.ir/api/payment/request', $data, $order_id);
