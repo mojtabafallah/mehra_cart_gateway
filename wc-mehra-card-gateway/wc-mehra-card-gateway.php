@@ -3,7 +3,7 @@ defined('ABSPATH') || exit('No direct script access allowed');
 
 /**
  * Plugin Name: درگاه پرداخت مهرا کارت ووکامرس
- * Version: 1.0.2
+ * Version: 1.0.3
  * Plugin URI: https://mehracard.ir/
  * Description: امکان پرداخت با کارت های مهرا کارت در سیستم فروشگاه ساز ووکامرس
  * Author: Mojtaba Fallah
@@ -442,18 +442,45 @@ if (!function_exists('wpp_mehra_payment_gateway_init')) {
                     // Don't Need
                 }
 
+                private function get_callback_data(): array
+                {
+                    if (!array_key_exists('payload', $_POST)) {
+                        return wp_unslash($_GET);
+                    }
+
+                    $payload = $_POST['payload'];
+                    if (is_string($payload)) {
+                        $payload = json_decode(wp_unslash($payload), true, 512, JSON_BIGINT_AS_STRING);
+                    } elseif (is_array($payload)) {
+                        $payload = wp_unslash($payload);
+                    }
+
+                    return is_array($payload) && is_array($payload['Data'] ?? null)
+                        ? $payload['Data']
+                        : [];
+                }
+
                 public function verify_payment($order)
                 {
                     $order_id = $order->get_id();
+                    $callback = $this->get_callback_data();
+                    $merchant = $callback['MerchantId'] ?? null;
+                    $authority = $callback['Authority'] ?? null;
+                    $authority = is_string($authority) ? trim(sanitize_text_field($authority)) : '';
+                    $ref_id = $callback['RefId'] ?? null;
+                    $ref_id = is_string($ref_id) || is_int($ref_id) ? trim((string) $ref_id) : '';
+                    $callback_order_id = $callback['OrderId'] ?? $order_id;
 
                     // Check Completed
-                    if (isset($_GET['MerchantId']) and !empty($_GET['MerchantId'])
-                        and isset($_GET['Authority']) and !empty($_GET['Authority'])
-                        and isset($_GET['RefId']) and !empty($_GET['RefId'])
+                    if ((is_string($merchant) || is_int($merchant)) && trim((string) $merchant) !== ''
+                        && $authority !== ''
+                        && ctype_digit($ref_id)
+                        && filter_var(ltrim($ref_id, '0'), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) !== false
+                        && (is_string($callback_order_id) || is_int($callback_order_id))
+                        && (string) $callback_order_id === (string) $order_id
                     ) {
 
-                        $ref_id = (int) trim($_GET['RefId']);
-                        $authority = trim(sanitize_text_field(wp_unslash($_GET['Authority'])));
+                        $ref_id = (int) $ref_id;
 
                         $data = apply_filters('wpp_wc_' . $this->id . '_gateway_verify_payment', array(
                             'MerchantId' => $this->merchant_id,
